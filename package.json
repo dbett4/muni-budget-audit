@@ -1,0 +1,30 @@
+{
+  "name": "muni-budget-audit",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "snapshots:refresh": "node scripts/fetch-snapshots.mjs",
+    "dev": "npm run build && cf dev",
+    "test": "npm run build && npm run typecheck && node scripts/test.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.0-rc.6",
+    "@cloudflare/workers-types": "^5.20261205.1",
+    "@types/node": "^24.0.0",
+    "cf": "1.0.0-rc.6",
+    "esbuild": "^0.27.0",
+    "miniflare": "5.20261203.0-beta",
+    "typescript": "^5.9.3",
+    "vite": "7.3.8"
+  }
+}
