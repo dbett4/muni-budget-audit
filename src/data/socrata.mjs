@@ -1,6 +1,6 @@
 export const cities = {
   chicago: { name: "Chicago", host: "data.cityofchicago.org", ids: { 2026: "6694-f78c", 2025: "t59y-fr3k", 2024: "x394-e874" }, amount: "_ordinance_amount_", fund: ["fund_type", "fund_code", "fund_description"], row: ["department_number", "department_description"] },
-  "san-francisco": { name: "San Francisco", host: "data.sf.gov", ids: { 2026: "xdgd-c79v", 2025: "xdgd-c79v", 2024: "xdgd-c79v" }, amount: "budget", fund: ["fund_type", "fund_code", "fund"], row: ["organization_group", "department_code", "department"], filter: " AND revenue_or_spending='Spending'" },
+  "san-francisco": { name: "San Francisco", host: "data.sfgov.org", ids: { 2026: "xdgd-c79v", 2025: "xdgd-c79v", 2024: "xdgd-c79v" }, amount: "budget", fund: ["fund_type", "fund_code", "fund"], row: ["organization_group", "department_code", "department"], filter: " AND revenue_or_spending='Spending'" },
   "los-angeles": { name: "Los Angeles", host: "data.lacity.org", ids: { 2025: "5242-pnmt", 2024: "5242-pnmt", 2023: "5242-pnmt" }, amount: "appropriation", fund: ["dept_code", "department_name"], row: ["subdept_code", "subdepartment_name"], filter: "" },
 };
 
@@ -57,11 +57,11 @@ function measure(row) {
   return [parseCents(row.total).toString(), lines];
 }
 
-export async function fetchSnapshot(city, fy, { fetcher = fetch, timeout = 6500 } = {}) {
+export async function fetchSnapshot(city, fy, { fetcher = fetch, timeout = 12000 } = {}) {
   const source = sourceFor(city, fy);
   const get = async (url) => {
     const response = await fetcher(url, {
-      headers: { Accept: "application/json", "User-Agent": "DaveBettner-MuniBudgetAudit/1.0" },
+      headers: { Accept: "application/json", "User-Agent": "Mozilla/5.0 (compatible; MuniBudgetAudit/1.0; +https://davebettner.com)" },
       signal: AbortSignal.timeout(timeout),
     });
     if (!response.ok) throw new Error(`Socrata returned HTTP ${response.status}`);
