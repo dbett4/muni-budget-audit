@@ -1,6 +1,7 @@
 import type { audit } from "./data/service.js";
 import type { Receipt } from "./engine/ledger.js";
-import { formatMoney } from "./engine/domain.js";
+import { cities } from "./data/cities.js";
+import { formatMoney, formatPercent } from "./engine/domain.js";
 
 export type Audit = Awaited<ReturnType<typeof audit>>;
 
@@ -61,7 +62,7 @@ export function exportAudit(report: Audit, receipts: Receipt[], format: "csv" | 
     return [encode(["Section", ...columns]), ...rows].join("\r\n") + "\r\n";
   }
   const tableRow = (row: unknown[]) => "| " + row.map(mdValue).join(" | ") + " |";
-  return `# ${report.city} FY${report.fy} municipal budget audit\n\nCitywide appropriation ${formatMoney(report.citywide.controlCents)}. Scope: ${scope}. YoY materiality: ${Number(report.thresholdBasisPoints) / 100}%.\n` +
+  return `# ${mdValue(cities[report.city].name)} FY${report.fy} municipal budget audit\n\nCitywide appropriation ${formatMoney(report.citywide.controlCents)}. Scope: ${scope}. YoY materiality: ${formatPercent(report.thresholdBasisPoints)}.\n` +
     sections.map(({ name, columns, rows }) => `\n## ${name}\n\n` +
       [tableRow(columns), tableRow(columns.map(() => "---")), ...rows.map(tableRow)].join("\n") + "\n").join("");
 }

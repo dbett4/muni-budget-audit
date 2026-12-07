@@ -5,7 +5,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { ElicitRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { proposalInput, approvalInput } from "./fixtures.mjs";
 
-test("the compiled stdio MCP server executes all five tools, gates human approval and replays a lost receipt", async () => {
+test("the compiled stdio MCP server runs all five tools, gates human approval and replays a lost receipt", async () => {
   const client = new Client({ name: "integration-test", version: "1.0.0" }, { capabilities: { elicitation: { form: {} } } });
   const transport = new StdioClientTransport({ command: process.execPath, args: ["dist/mcp/server.js"], stderr: "pipe" });
   let confirmations = 0;
@@ -53,6 +53,62 @@ test("the compiled stdio MCP server executes all five tools, gates human approva
     assert.equal(BigInt(receipt.balances.source.beforeCents) - BigInt(receipt.balances.source.afterCents), 25000003n);
     const repeated = await call("commit_approved_amendment", approval);
     assert.equal(repeated.structuredContent.receipt.commitId, receipt.commitId);
+  } finally {
+    await client.close();
+  }
+});
+
+async function connect(capabilities, onElicit) {
+  const client = new Client({ name: "integration-test", version: "1.0.0" }, { capabilities });
+  if (onElicit) client.setRequestHandler(ElicitRequestSchema, onElicit);
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: ["dist/mcp/server.js"], stderr: "pipe" }));
+  return { client, call: (name, args) => client.callTool({ name, arguments: args }) };
+}
+
+test("MCP tools report invalid arguments, missing comparisons and hosts without human confirmation", async () => {
+  const { client, call } = await connect({});
+  try {
+    const listed = await call("list_municipal_funds", {});
+    assert.deepEqual(listed.structuredContent.supportedCities.map((city) => city.id), ["chicago", "san-francisco", "los-angeles"]);
+    assert.equal((await call("list_municipal_funds", { fy: 2026 })).isError, true);
+    assert.equal((await call("list_municipal_funds", { city: "springfield" })).isError, true);
+    const comparison = await call("detect_budget_anomalies", { city: "chicago", fy: 2024 });
+    assert.equal(comparison.structuredContent.code, "COMPARISON_UNAVAILABLE");
+    const proposed = await call("propose_budget_amendment", proposalInput);
+    const unavailable = await call("commit_approved_amendment", approvalInput(proposed.structuredContent, { simulatePostCommitTimeout: false }));
+    assert.equal(unavailable.isError, true);
+    assert.equal(unavailable.structuredContent.code, "HUMAN_CONFIRMATION_UNAVAILABLE");
+  } finally {
+    await client.close();
+  }
+});
+
+test("MCP approval requires approve: true and keeps the ledger usable while a human decides", async () => {
+  const messages = [];
+  let answer = { approve: false };
+  let concurrent;
+  const { client, call } = await connect({ elicitation: { form: {} } }, async ({ params }) => {
+    messages.push(params.message);
+    if (messages.length === 2) concurrent = await call("propose_budget_amendment", { ...proposalInput, amount: "100.00" });
+    return { action: "accept", content: answer };
+  });
+  try {
+    const proposed = await call("propose_budget_amendment", { ...proposalInput, amount: "10000000.00" });
+    assert.equal(proposed.structuredContent.authority.code, "DUAL_APPROVAL_REQUIRED");
+    const first = approvalInput(proposed.structuredContent, { approverId: "cfo", approverRole: "CHIEF_FINANCIAL_OFFICER", idempotencyKey: "first", simulatePostCommitTimeout: false });
+    assert.equal((await call("commit_approved_amendment", first)).structuredContent.code, "HUMAN_APPROVAL_NOT_GRANTED");
+    answer = { approve: true };
+    const recorded = await call("commit_approved_amendment", first);
+    assert.equal(recorded.structuredContent.status, "AWAITING_APPROVAL");
+    assert.deepEqual(recorded.structuredContent.remaining, [["CONTROLLER"]]);
+    assert.equal(concurrent.structuredContent.status, "AWAITING_APPROVAL");
+    const second = { ...first, approverId: "comptroller", approverRole: "CONTROLLER", idempotencyKey: "second" };
+    const committed = await call("commit_approved_amendment", second);
+    assert.equal(committed.structuredContent.status, "COMMITTED");
+    assert.deepEqual(committed.structuredContent.receipt.approvals.map((approval) => approval.approverRole), ["CHIEF_FINANCIAL_OFFICER", "CONTROLLER"]);
+    assert.match(messages.at(-1), /Comptroller, self-declared/);
+    assert.equal((await call("commit_approved_amendment", first)).structuredContent.status, "REPLAYED_IDEMPOTENT");
+    assert.equal(messages.length, 3);
   } finally {
     await client.close();
   }

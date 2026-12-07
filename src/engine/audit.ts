@@ -1,19 +1,20 @@
 import type { City, Department, Fund, FundClass, Restriction, Snapshot } from "./domain.js";
 
-function classify(city: City, code: string, name: string, type: string): [FundClass, Restriction] {
+function classify(city: City, code: string, name: string, sourceTypes: string[]): [FundClass, Restriction] {
   if (city === "los-angeles") return ["Fund classification unavailable", "UNVERIFIED"];
   const restricted = "LEGALLY_RESTRICTED";
   const unrestricted = "UNRESTRICTED";
+  const typed = (pattern: RegExp) => sourceTypes.some((type) => pattern.test(type));
   if (city === "san-francisco") {
-    if (/enterprise/i.test(type)) return ["Enterprise / Utility", restricted];
-    if (/debt service/i.test(type)) return ["Debt Service", restricted];
-    if (/pension|trust/i.test(type)) return ["Pension / Trust", restricted];
-    if (/grant/i.test(type + " " + name)) return ["Grants", restricted];
-    if (/^general fund$/i.test(type)) return ["General Fund", unrestricted];
+    if (typed(/enterprise/i)) return ["Enterprise / Utility", restricted];
+    if (typed(/debt service/i)) return ["Debt Service", restricted];
+    if (typed(/pension|trust/i)) return ["Pension / Trust", restricted];
+    if (typed(/grant/i) || /grant/i.test(name)) return ["Grants", restricted];
+    if (sourceTypes.length === 1 && /^general fund$/i.test(sourceTypes[0])) return ["General Fund", unrestricted];
     return ["Capital / Special Revenue", unrestricted];
   }
   if (code === "0100") return ["General Fund", unrestricted];
-  if (type === "GRANTS" || /grant/i.test(name)) return ["Grants", restricted];
+  if (sourceTypes.includes("GRANTS") || /grant/i.test(name)) return ["Grants", restricted];
   if (/annuity|pension|trust/i.test(name)) return ["Pension / Trust", restricted];
   if (/bond redemption|debt/i.test(name)) return ["Debt Service", restricted];
   if (/airport|\bwater\b|sewer/i.test(name)) return ["Enterprise / Utility", restricted];
@@ -69,7 +70,7 @@ export function reconcile(city: City, snapshot: Snapshot) {
   const funds: Fund[] = [...groups].map(([code, group]) => {
     const delta = group.rollup - group.control;
     const sourceTypes = [...group.types].filter(Boolean);
-    const [fundClass, restriction] = classify(city, code, group.name, sourceTypes.join(" "));
+    const [fundClass, restriction] = classify(city, code, group.name, sourceTypes);
     controlSum += group.control;
     total += group.rollup;
     controlLines += group.controlLines;
@@ -99,7 +100,7 @@ export function reconcile(city: City, snapshot: Snapshot) {
   };
 }
 
-export const anomalyTypes = [
+const anomalyTypes = [
   "MATERIAL_SURGE", "MATERIAL_CUT", "NEW_DEPARTMENT_OR_FUND", "DROPPED_DEPARTMENT_OR_FUND", "ZERO_OR_NEGATIVE_APPROPRIATION",
 ] as const;
 

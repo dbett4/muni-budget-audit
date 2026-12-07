@@ -1,13 +1,16 @@
+import { cities } from "../data/cities.js";
 import { supportedCities } from "../data/service.js";
+import { approvalRoles, ordinancePattern, roleLabel } from "../engine/authority.js";
 import { formatMoney } from "../engine/domain.js";
-import { approvalRoleLabels } from "../engine/ledger.js";
 import type { Audit } from "../export.js";
-
-import { escape } from "./markup.js";
+import { escape, plural } from "./markup.js";
 
 export function page(initial: Audit) {
   const cityOptions = supportedCities.map((city) => `<option value="${city.id}">${escape(city.name)}</option>`).join("");
-  const roleOptions = Object.entries(approvalRoleLabels).map(([id, name]) => `<option value="${id}">${escape(name)}</option>`).join("");
+  const roleOptions = approvalRoles.map((role) => `<option value="${role}">${escape(roleLabel(role, initial.city))}</option>`).join("");
+  const cityName = cities[initial.city].name;
+  const material = initial.anomalies.filter((item) => item.type === "MATERIAL_SURGE" || item.type === "MATERIAL_CUT").length;
+  const embedded = JSON.stringify(initial).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -37,8 +40,8 @@ export function page(initial: Audit) {
     </div>
     <section class="hero" aria-labelledby="city-title">
       <div class="hero-title">
-        <h1 id="city-title">Chicago</h1>
-        <p id="fiscal-label">FY 2026 operating appropriations</p>
+        <h1 id="city-title">${escape(cityName)}</h1>
+        <p id="fiscal-label">FY ${initial.fy} operating appropriations</p>
       </div>
       <div class="hero-total">
         <span class="label">Total city budget</span><strong id="total">${formatMoney(initial.citywide.controlCents)}</strong>
@@ -46,8 +49,8 @@ export function page(initial: Audit) {
     </section>
     <div class="reading-strip" aria-label="Audit summary">
       <div><span class="label" id="rollup-kpi-label">Fund rollup</span><strong class="pass" id="reconciliation">${initial.reconciled}/${initial.funds.length} RECONCILED</strong><span id="drift">${formatMoney(initial.citywide.varianceCents)} drift</span></div>
-      <div><span class="label">Material YoY anomalies</span><strong id="material">${initial.anomalies.filter((item) => item.type === "MATERIAL_SURGE" || item.type === "MATERIAL_CUT").length}</strong><span id="material-period">FY 2026 vs FY 2025</span></div>
-      <div><span class="label">Amendment gate</span><strong id="gate">DRAFT</strong><span>Separate approval required</span></div>
+      <div><span class="label">Material YoY anomalies</span><strong id="material">${material.toLocaleString("en-US")}</strong><span id="material-period">FY ${initial.fy} vs FY ${initial.priorFy}</span></div>
+      <div><span class="label">Amendment gate</span><strong id="gate">DRAFT</strong><span id="gate-detail">Separate approval required</span></div>
       <div><span class="label">Socrata dataset</span><a id="source" href="${escape(initial.provenance.datasetUrl)}">${escape(initial.provenance.datasetId)}</a><span id="source-mode">Verified snapshot</span></div>
     </div>
     <div class="provenance">
@@ -58,7 +61,7 @@ export function page(initial: Audit) {
       <span id="refresh-status" role="status"></span>
     </div>
     <section id="ledger" class="section" aria-labelledby="ledger-title">
-      <div class="section-head"><h2 id="ledger-title">Fund rollup ledger</h2><span class="label" id="ledger-count">${initial.funds.length} control totals</span></div>
+      <div class="section-head"><h2 id="ledger-title">Fund rollup ledger</h2><span class="label" id="ledger-count">${plural(initial.funds.length, "control total")}</span></div>
       <p id="scope-note" class="section-note" hidden></p>
       <div id="schedule"><p class="section-note">Loading the fund schedule from the bundled snapshot.</p></div>
     </section>
@@ -73,20 +76,22 @@ export function page(initial: Audit) {
     </section>
     <section id="amendment" class="section" aria-labelledby="amendment-title">
       <div class="section-head"><h2 id="amendment-title">Amendment workbench</h2><span class="label">Simulation ledger</span></div>
-      <p class="section-note">Practice on published appropriations. The simulation applies modeled policy and records approval attestations in a separate ledger.</p>
-      <div class="presets" aria-label="Chicago amendment presets">
-        <button type="button" data-preset="legal">Legal intra-fund reallocation</button>
-        <button type="button" data-preset="restricted">Illegal cross-fund raid</button>
-        <button type="button" data-preset="ordinance">Council ordinance escalation</button>
+      <p class="section-note">This workbench is a simulation. Each browser session gets its own ledger. Approvers type their own IDs and roles, and no single sign-on or identity provider checks them. The policy requires approver IDs that differ from the proposer and from each other, and roles that may approve the tier. The $5M and $25M authority tiers are modeled policy, not amounts from a city charter.</p>
+      <p class="section-note" id="workbench-basis">Policy checks and balances use the bundled ${escape(cityName)} FY ${initial.fy} snapshot.</p>
+      <div class="presets" aria-label="Amendment presets for the selected municipality">
+        <button type="button" data-preset="reallocation">Intra-fund reallocation</button>
+        <button type="button" data-preset="dual">Dual approval ($10M)</button>
+        <button type="button" data-preset="restricted">Blocked restricted-fund transfer</button>
+        <button type="button" data-preset="ordinance">Ordinance escalation ($40M)</button>
       </div>
       <div class="workbench-grid">
         <form id="proposal-form" class="workbench-panel">
           <h3>1. Propose</h3>
           <div class="form-grid">
-            <label id="source-group-label"><span>Source fund</span><select id="source-fund" required></select></label>
-            <label id="source-line-label"><span>Source department</span><select id="source-dept" required></select></label>
-            <label id="target-group-label"><span>Target fund</span><select id="target-fund" required></select></label>
-            <label id="target-line-label"><span>Target department</span><select id="target-dept" required></select></label>
+            <label><span id="source-group-label-text">Source fund</span><select id="source-fund" required></select></label>
+            <label><span id="source-line-label-text">Source department</span><select id="source-dept" required></select></label>
+            <label><span id="target-group-label-text">Target fund</span><select id="target-fund" required></select></label>
+            <label><span id="target-line-label-text">Target department</span><select id="target-dept" required></select></label>
             <label>Amount (USD)<input name="amount" required inputmode="decimal" placeholder="250000.00" pattern="[0-9]+([.][0-9]{1,2})?" maxlength="24"></label>
             <label>Proposer ID<input name="proposerId" required maxlength="100" autocomplete="off" placeholder="e.g. budget-analyst"></label>
             <label class="full">Proposer role<input name="proposerRole" required maxlength="100" placeholder="e.g. Budget Analyst"></label>
@@ -97,13 +102,13 @@ export function page(initial: Audit) {
         </form>
         <form id="approval-form" class="workbench-panel">
           <h3>2. Human approval</h3>
-          <p id="approval-instructions" class="section-note">An eligible proposal opens this gate.</p>
+          <p id="approval-instructions" class="section-note">Run policy checks to enable approval.</p>
           <fieldset id="approval-fields" disabled>
             <div class="form-grid">
               <label>Approver ID<input name="approverId" required maxlength="100" autocomplete="off"></label>
               <label>Approver role<select name="approverRole" required>${roleOptions}</select></label>
               <label class="full">Idempotency key<input name="idempotencyKey" required maxlength="100" autocomplete="off"></label>
-              <label class="full" id="ordinance" hidden>Ordinance reference<input name="ordinanceReference" maxlength="200" disabled></label>
+              <label class="full" id="ordinance" hidden>Enacted ordinance number<input name="ordinanceReference" maxlength="41" disabled placeholder="e.g. O2026-1042" pattern="${escape(ordinancePattern)}" aria-describedby="ordinance-hint"><small id="ordinance-hint" class="hint">Enter the number of the enacted ordinance, such as O2026-1042 or Ord. 2026-042.</small></label>
               <label class="check full"><input type="checkbox" name="simulatePostCommitTimeout"> Simulate post-commit HTTP 504 timeout</label>
             </div>
             <button class="primary" type="submit" id="commit">Approve &amp; commit</button>
@@ -126,6 +131,7 @@ export function page(initial: Audit) {
       </div>
     </section>
   </main>
+  <script type="application/json" id="initial-audit">${embedded}</script>
 </body>
 </html>`;
 }

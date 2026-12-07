@@ -1,12 +1,12 @@
 # Muni Budget Audit
 
-Municipal budget rollup verifier, year-over-year intake diff engine, and approval-gated amendment ledger built on official U.S. public open-data budget APIs.
+Muni Budget Audit reconciles published municipal appropriations to the cent, compares fiscal years, and runs approval-gated budget amendments in a simulation ledger. It reads public Socrata open-data budgets for Chicago, San Francisco, and Los Angeles.
 
 Live web app: [muni-budget-audit.dbett4.workers.dev](https://muni-budget-audit.dbett4.workers.dev)
 
-## Public datasets verified
+## Public datasets
 
-All figures come from public municipal Socrata open-data endpoints with zero API key required. Bundled snapshots load immediately on cold start, and any view can refresh live via Socrata SoQL queries with atomic fallback.
+The Socrata endpoints need no API key. The app bundles verified snapshots, so a page load makes no Socrata request. The live refresh button runs the same SoQL queries against the portal. If a query fails, the page shows the bundled snapshot and names the failure, for example `Chicago FY2026 control query returned HTTP 503; showing bundled verified snapshots`.
 
 | Municipality | Fiscal years | Socrata dataset | Latest FY control total | Control groups | Rollup variance |
 | --- | --- | --- | --- | --- | --- |
@@ -14,27 +14,49 @@ All figures come from public municipal Socrata open-data endpoints with zero API
 | City and County of San Francisco | FY 2024, FY 2025, FY 2026 | `data.sfgov.org` (`xdgd-c79v`, spending rows) | $15,990,860,523.00 | 296 funds | $0.00 |
 | City of Los Angeles | FY 2023, FY 2024, FY 2025 | `data.lacity.org` (`5242-pnmt`) | $12,897,408,329.00 | 57 departments | $0.00 |
 
-## What the engine verifies
+## What the engine checks
 
-1. **Exact-cent rollup reconciliation.** Parses Socrata decimal strings directly into integer `BigInt` cents, rejects excess fractional precision or scientific notation, and reconciles department-level detail against independently queried fund and citywide control totals (both dollar totals and source row counts).
-2. **Year-over-year variance and intake diff.** Compares consecutive fiscal years across funds and departments and classifies `MATERIAL_SURGE`, `MATERIAL_CUT`, `NEW_DEPARTMENT_OR_FUND`, `DROPPED_DEPARTMENT_OR_FUND`, and `ZERO_OR_NEGATIVE_APPROPRIATION` at a configurable basis-point threshold (default 15%).
-3. **Approval-gated budget amendments with idempotent recovery.**
-   - Balanced-budget check: exact-cent source debit equals target credit, positive transfer amount, and available appropriation check recalculated at commit time.
-   - Fund-restriction guard: blocks cross-fund transfers out of legally restricted funds (`Enterprise / Utility`, `Grants`, `Pension / Trust`, `Debt Service`) with `CROSS_FUND_RESTRICTION_VIOLATION`.
-   - Authority threshold tiers: under $5M requires Budget Director or Finance Officer approval; $5M to $25M requires dual approval (CFO/Budget Director plus Controller); above $25M requires `COUNCIL_ORDINANCE_REQUIRED` with an ordinance reference.
-   - Separation of duties and idempotent recovery: proposals issue a signed approval token and cannot be self-approved. Committed amendments persist in Cloudflare SQLite Durable Object storage (`Amendments`). Simulating a post-commit HTTP 504 timeout and retrying with the same idempotency key returns `REPLAYED_IDEMPOTENT` and the original SHA-256 read-back receipt without double-posting.
-4. **Exportable audit package.** One-click download in JSON, CSV, or Markdown (`/api/export?city=chicago&fy=2026&format=json|csv|md`) containing reconciled control totals, YoY anomalies, and session amendment receipts.
+1. **Rollup reconciliation in exact cents.** The parser turns Socrata decimal strings into `BigInt` cents and rejects extra fractional digits and scientific notation. Department detail must match separately queried fund totals and the citywide total, in both dollars and source row counts.
+2. **Year-over-year variance.** The engine compares consecutive fiscal years by fund and department. It flags `MATERIAL_SURGE`, `MATERIAL_CUT`, `NEW_DEPARTMENT_OR_FUND`, `DROPPED_DEPARTMENT_OR_FUND`, and `ZERO_OR_NEGATIVE_APPROPRIATION` at a basis-point threshold. The default threshold is 15%.
+3. **Amendment policy.** Each proposal runs these checks:
+   - The debit equals the credit, the amount is positive, and the source has enough appropriation. The ledger recalculates the balance at commit time.
+   - A transfer out of a restricted fund (`Enterprise / Utility`, `Grants`, `Pension / Trust`, `Debt Service`) into another fund fails with `CROSS_FUND_RESTRICTION_VIOLATION`.
+   - Los Angeles publishes appropriations by department without fund classification. A Los Angeles transfer between departments fails with `FUND_RESTRICTION_UNVERIFIED`.
+   - Amounts under $5M need a Department Budget Director or Finance Officer. Amounts from $5M to $25M need two approvers: a Chief Financial Officer or Budget Director, then the Comptroller in Chicago or the Controller in San Francisco and Los Angeles. Amounts above $25M need the City Clerk, or the Clerk of the Board in San Francisco, to attest an enacted ordinance number such as `O2026-1042`.
+4. **Idempotent commits.** Each approval carries its own idempotency key. A retry with the same key returns the original result. After a simulated HTTP 504, the retry returns `REPLAYED_IDEMPOTENT` with the original SHA-256 read-back receipt and posts nothing twice. The read-back check replays every stored receipt against the persisted balances.
+5. **Audit package export.** `/api/export?city=chicago&fy=2026&format=json|csv|md` returns control totals, YoY anomalies, and the session's amendment receipts. CSV export prefixes formula-like cells with an apostrophe.
+
+## What the simulation does not do
+
+The amendment workbench and the MCP server write to a simulation ledger, not to any city's financial system. Approvers type their own IDs and roles. The policy requires approver IDs that differ from the proposer and from each other, and roles that may approve the tier. No single sign-on or identity provider verifies who an approver is.
+
+The $5M and $25M authority tiers are modeled policy. They are not amounts from the Chicago, San Francisco, or Los Angeles charters.
+
+Amendment balances come from the bundled snapshot for the selected city and fiscal year, even after a live refresh.
 
 ## Architecture
 
-- `src/engine/` — Pure TypeScript domain model, `BigInt` cent accounting, rollup reconciliation, YoY anomaly classifier, policy validation, and idempotent ledger transitions.
-- `src/data/` — Socrata SoQL client, bundled verified snapshots (`scripts/fetch-snapshots.mjs`), and live-refresh service with atomic comparison fallback.
-- `src/worker.ts` and `src/amendments.ts` — Cloudflare Worker HTTP API, executive UI renderer, and SQLite-backed `Amendments` Durable Object.
-- `mcp/server.ts` — Stdio MCP server exposing five tools backed by the same deterministic engine.
+- `src/engine/` has the domain types, `BigInt` cent accounting, rollup reconciliation, the YoY anomaly classifier, authority tiers, and ledger transitions.
+- `src/data/` has the city dataset configuration, the Socrata client, the bundled snapshots, and the audit service. The Socrata client retries HTTP 500, 502, 503, and 504 twice, cancels sibling queries when one fails, and stores successful snapshots in the Workers Cache API. The Cache API has no effect on `workers.dev` hostnames, so caching applies on a custom domain.
+- `src/worker.ts` serves the HTML page and the HTTP API. `src/amendments.ts` is the `Amendments` Durable Object, which keeps each browser session's ledger in SQLite-backed storage.
+- `src/ui/` renders the page on the server and runs the browser client.
+- `mcp/server.ts` is a stdio MCP server with five tools that use the same engine.
+
+## HTTP API
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET`, `HEAD` | `/api/audit?city=&fy=&priorFy=&threshold=&live=0\|1` | Reconciliation and YoY anomalies |
+| `GET`, `HEAD` | `/api/export?city=&fy=&format=json\|csv\|md` | Audit package download |
+| `POST` | `/api/amendments/propose` | Run policy checks and open a proposal |
+| `POST` | `/api/amendments/commit` | Record one approval, or commit after the last one |
+| `GET` | `/api/amendments/proposals/:id` | Read a proposal's approvals, remaining roles, and receipt |
+
+The first proposal sets an `HttpOnly` cookie named `muni_ledger` that expires after 24 hours. API clients that send no browser `Origin` or `Sec-Fetch-Site` header also receive the token as `ledgerState` and can send it back in the `X-Ledger-State` header. A stale cookie is cleared, and a new proposal starts a new ledger.
 
 ## MCP server
 
-Build and run the stdio MCP server locally:
+Build and run the stdio MCP server:
 
 ```bash
 npm ci
@@ -42,12 +64,13 @@ npm run build
 node dist/mcp/server.js
 ```
 
-Registered tools:
-- `list_municipal_funds` — List supported municipalities, fiscal years, and normalized fund controls.
-- `reconcile_fund_rollups` — Run exact-cent control and citywide rollup reconciliation (bundled or live SoQL).
-- `detect_budget_anomalies` — Compute year-over-year anomalies at a configurable percentage threshold.
-- `propose_budget_amendment` — Validate a proposed reallocation against balanced-budget, fund-restriction, and authority rules.
-- `commit_approved_amendment` — Commit an approved proposal via MCP host human form elicitation (`elicitInput`), supporting simulated post-commit 504 timeout and safe idempotent replay.
+Tools:
+
+- `list_municipal_funds` lists supported cities and fiscal years, and the controls for one city and year.
+- `reconcile_fund_rollups` reconciles detail against control and citywide totals from the bundled snapshot or a live query.
+- `detect_budget_anomalies` returns YoY anomalies at a percentage threshold.
+- `propose_budget_amendment` runs the amendment policy checks.
+- `commit_approved_amendment` records one approval after the MCP host returns a human confirmation through form elicitation. Dual approval takes two calls with different approvers and keys. The server does not hold its ledger lock while it waits for the human.
 
 Example MCP client entry:
 
@@ -69,9 +92,9 @@ npm ci
 npm test
 ```
 
-`npm test` runs `npm run build`, `tsc --noEmit`, unit tests across all nine city-year snapshots and policy edge cases, a compiled stdio MCP server integration test, and Miniflare Cloudflare Worker tests verifying SQLite Durable Object persistence across restart and concurrent replays.
+`npm test` builds the Worker and MCP server, runs `tsc --noEmit`, and runs the engine, ledger, Socrata client, and export tests. It also runs the compiled MCP server over stdio and the Worker in Miniflare, including Durable Object persistence across a restart, cookie sessions, and concurrent replays.
 
-Refresh snapshots directly from the live municipal Socrata endpoints:
+Refresh the bundled snapshots from the live Socrata endpoints:
 
 ```bash
 npm run snapshots:refresh

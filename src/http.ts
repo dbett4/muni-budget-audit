@@ -1,7 +1,8 @@
 import { z } from "zod";
+import { fiscalYears } from "./data/cities.js";
+import { priorYear } from "./data/service.js";
 import { LedgerError } from "./engine/ledger.js";
-import { citySchema, thresholdSchema } from "./engine/schemas.js";
-import { priorYear, snapshotFor, supportedCities } from "./data/service.js";
+import { citySchema, thresholdBasisPoints } from "./engine/schemas.js";
 
 export const sessionHeader = "X-Ledger-State";
 export const tokenPattern = /^([0-9a-f]{64})\.([0-9a-f]{64})$/;
@@ -21,7 +22,7 @@ export function httpError(error: unknown) {
   return json({ code: "INTERNAL_ERROR", message: "The audit request could not be completed." }, 500);
 }
 
-export async function readJson(request: Request) {
+export async function readJson(request: Request): Promise<unknown> {
   if (request.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     throw new LedgerError("INVALID_JSON", "Send an application/json request body.", 415);
   }
@@ -34,32 +35,19 @@ export async function readJson(request: Request) {
   }
 }
 
-export function auditParams(url: URL) {
-  const q = url.searchParams;
-  const city = citySchema.parse(q.get("city") ?? "chicago");
-  const latest = supportedCities.find((entry) => entry.id === city)!.fiscalYears[0];
-  const fy = fiscalYear(q.get("fy"), latest);
-  const prior = q.has("priorFy") ? fiscalYear(q.get("priorFy"), latest) : priorYear(city, fy);
-  const limit = thresholdSchema.parse(q.has("threshold") ? Number(q.get("threshold") || NaN) : 15);
-  if (q.has("live") && !["0", "1"].includes(q.get("live")!)) throw new LedgerError("INVALID_LIVE_MODE", "Use live=0 or live=1.", 400);
-  supportedYear(city, fy);
-  if (prior !== undefined) {
-    supportedYear(city, prior);
-    if (prior >= fy) throw new LedgerError("INVALID_COMPARISON", "The comparison year must precede the selected fiscal year.", 400);
-  }
-  return { city, fy, prior, threshold: BigInt(Math.round(limit * 100)), live: q.get("live") === "1" };
-}
-
 function fiscalYear(value: string | null, fallback: number) {
   if (value === null) return fallback;
   if (!/^\d{4}$/.test(value)) throw new LedgerError("INVALID_FISCAL_YEAR", "Use a supported four-digit fiscal year.", 400);
   return Number(value);
 }
 
-export function supportedYear(city: z.infer<typeof citySchema>, fy: number) {
-  try {
-    return snapshotFor(city, fy);
-  } catch {
-    throw new LedgerError("INVALID_FISCAL_YEAR", "Unsupported fiscal year for the selected city.", 400);
-  }
+export function auditParams(url: URL) {
+  const q = url.searchParams;
+  const city = citySchema.parse(q.get("city") ?? "chicago");
+  const latest = fiscalYears(city)[0];
+  const fy = fiscalYear(q.get("fy"), latest);
+  const prior = q.has("priorFy") ? fiscalYear(q.get("priorFy"), latest) : priorYear(city, fy);
+  const threshold = thresholdBasisPoints(q.get("threshold") ?? "15");
+  if (q.has("live") && !["0", "1"].includes(q.get("live") ?? "")) throw new LedgerError("INVALID_LIVE_MODE", "Use live=0 or live=1.", 400);
+  return { city, fy, prior, threshold, live: q.get("live") === "1" };
 }

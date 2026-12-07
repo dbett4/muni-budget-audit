@@ -6,8 +6,6 @@
   --tm-gold: #bd9250;
   --tm-graphite: #33383d;
   --tm-slate: #939ca2;
-  --sage: #3f7a56;
-  --rust: #b84a39;
   --pass-text: #94c4a5;
   --fail-text: #f09282;
   --surface: #101316;
@@ -115,6 +113,7 @@ fieldset:disabled { opacity: .48; }
 .policies { padding: 0; margin: 12px 0 0; list-style: none; }
 .policies li { padding: 8px 0; border-top: 1px solid var(--tm-graphite); }
 .policies li > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px 10px; }
+.hint { color: var(--tm-slate); text-transform: none; letter-spacing: 0; font-size: .72rem; }
 .policies p, #approval-status { margin: 4px 0 0; color: var(--tm-slate); overflow-wrap: anywhere; }
 .receipt { margin-top: 12px; }
 .receipt p { margin: 5px 0 10px; }

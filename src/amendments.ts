@@ -1,9 +1,10 @@
 import { DurableObject } from "cloudflare:workers";
+import { snapshotFor } from "./data/service.js";
 import { reconcile } from "./engine/audit.js";
-import { commit, emptyLedger, LedgerError, makeSecret, propose, sign, verifyReadBack, verifySignature } from "./engine/ledger.js";
+import { commit, emptyLedger, getCommit, LedgerError, makeSecret, propose, proposalStatus, sign, verifyReadBack, verifySignature } from "./engine/ledger.js";
 import type { LedgerState } from "./engine/ledger.js";
 import { commitSchema, proposalSchema } from "./engine/schemas.js";
-import { httpError, json, readJson, sessionHeader, supportedYear, tokenPattern } from "./http.js";
+import { httpError, json, readJson, sessionHeader, tokenPattern } from "./http.js";
 
 export interface Env {
   AMENDMENTS: DurableObjectNamespace;
@@ -44,7 +45,7 @@ export class Amendments extends DurableObject<Env> {
 
     if (pathname === "/propose") {
       const input = proposalSchema.parse(await readJson(request));
-      const snapshot = supportedYear(input.city, input.fy);
+      const snapshot = snapshotFor(input.city, input.fy);
       const result = await propose(state, secret, input, reconcile(input.city, snapshot).funds, snapshot);
       if (result.status === "POLICY_FAILED") return json(result);
       await this.ctx.storage.put("ledger", ledger);
@@ -59,15 +60,17 @@ export class Amendments extends DurableObject<Env> {
       if (result.status === "AWAITING_APPROVAL") return json(result);
 
       const saved = await this.ctx.storage.get<StoredLedger>("ledger");
-      const stored = saved?.state.commits[`k:${input.idempotencyKey}`];
-      if (!stored) throw new LedgerError("READ_BACK_MISMATCH", "The committed receipt is missing from the ledger.", 500);
-      const receipt = await verifyReadBack(stored);
+      const stored = saved && getCommit(saved.state, input.idempotencyKey);
+      if (!saved || !stored) throw new LedgerError("READ_BACK_MISMATCH", "The committed receipt is missing from the ledger.", 500);
+      const receipt = await verifyReadBack(stored, saved.state);
       if (input.simulatePostCommitTimeout) {
         return json({ code: "SIMULATED_POST_COMMIT_504", message: "Gateway timeout. Retry the same approval with the original idempotency key." }, 504);
       }
       return json({ ...result, receipt });
     }
 
+    const proposalId = /^\/proposals\/(p-[0-9a-f]{64})$/.exec(pathname)?.[1];
+    if (proposalId) return json(proposalStatus(state, proposalId));
     return json({ receipts: Object.values(state.commits) });
   }
 }

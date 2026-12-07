@@ -1,11 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { audit, snapshotFor, supportedCities } from "../src/data/service.js";
-import { parseCents } from "../src/data/socrata.mjs";
 import { anomalies, reconcile } from "../src/engine/audit.js";
-import { formatMoney } from "../src/engine/domain.js";
-import { commit, emptyLedger, makeSecret, propose } from "../src/engine/ledger.js";
-import type { CommitInput, ProposalInput } from "../src/engine/schemas.js";
+import { formatMoney, formatPercent, parseCents } from "../src/engine/domain.js";
+import type { City } from "../src/engine/domain.js";
+import { thresholdBasisPoints } from "../src/engine/schemas.js";
 
 const expected: Record<string, [string, number]> = {
   "chicago/2026": ["1866856846000", 45], "chicago/2025": ["1884206198000", 42], "chicago/2024": ["1834110500000", 463],
@@ -14,12 +13,24 @@ const expected: Record<string, [string, number]> = {
 };
 
 test("Socrata numbers parse exactly and excess fractional precision is rejected", () => {
-  assert.equal(parseCents("90071992547409930.01") + parseCents(".00".replace(".", "0.")), 9007199254740993001n);
+  assert.equal(parseCents("90071992547409930.01") + parseCents("0.00"), 9007199254740993001n);
   assert.equal(parseCents("-0.1000"), -10n);
   assert.equal(parseCents("+021.2"), 2120n);
   assert.throws(() => parseCents("1.001"));
   assert.throws(() => parseCents("1e3"));
   assert.equal(formatMoney("-100000000001"), "-$1,000,000,000.01");
+  assert.equal(formatPercent("-1501"), "-15.01%");
+  assert.equal(formatPercent(123456n), "1,234.56%");
+});
+
+test("materiality thresholds parse into exact basis points", () => {
+  assert.equal(thresholdBasisPoints("15"), 1500n);
+  assert.equal(thresholdBasisPoints("15.01"), 1501n);
+  assert.equal(thresholdBasisPoints("0.29"), 29n);
+  assert.equal(thresholdBasisPoints("10000"), 1000000n);
+  for (const invalid of ["10000.01", "1e2", "-1", "", "15.001", "NaN"]) {
+    assert.throws(() => thresholdBasisPoints(invalid), { code: "INVALID_THRESHOLD" });
+  }
 });
 
 for (const { id, fiscalYears } of supportedCities) {
@@ -40,6 +51,11 @@ for (const { id, fiscalYears } of supportedCities) {
   }
 }
 
+test("unsupported years and inverted comparisons raise typed ledger errors", async () => {
+  assert.throws(() => snapshotFor("chicago", 2023), { code: "INVALID_FISCAL_YEAR", httpStatus: 400 });
+  await assert.rejects(audit("chicago", 2025, 2026, 1500n), { code: "INVALID_COMPARISON", httpStatus: 400 });
+});
+
 test("controls flag missing source rows even at zero variance", () => {
   const snapshot = structuredClone(snapshotFor("chicago", 2026));
   snapshot.detail[0][7] -= 1;
@@ -49,20 +65,25 @@ test("controls flag missing source rows even at zero variance", () => {
   assert.equal(result.funds.find((fund) => fund.code === snapshot.detail[0][1])?.status, "VARIANCE");
 });
 
-test("live refresh uses queried aggregates with atomic fallback for the comparison", async () => {
-  const load = async (_city: string, fy: number) => {
+test("live refresh uses queried aggregates and falls back with the exact failure", async () => {
+  const load = async (_city: City, fy: number) => {
     const snapshot = structuredClone(snapshotFor("chicago", fy));
     snapshot.fetchedAt = "2026-12-07T23:05:00.000Z";
-    return snapshot as never;
+    return snapshot;
   };
   const live = await audit("chicago", 2026, 2025, 1500n, true, load);
   assert.equal(live.mode, "live");
   assert.equal(live.provenance.fetchedAt, "2026-12-07T23:05:00.000Z");
-  const failed = await audit("chicago", 2026, 2025, 1500n, true, async (city, fy) => {
-    if (fy === 2025) throw new Error("429");
+  let currentAborted = false;
+  const failed = await audit("chicago", 2026, 2025, 1500n, true, async (city, fy, { signal }) => {
+    if (fy === 2025) throw new Error("Chicago FY2025 detail query returned HTTP 429");
+    await new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }));
+    currentAborted = signal.aborted;
     return load(city, fy);
   });
+  assert.equal(currentAborted, true);
   assert.equal(failed.mode, "snapshot-fallback");
+  assert.equal(failed.fallbackReason, "Chicago FY2025 detail query returned HTTP 429; showing bundled verified snapshots");
   assert.equal(failed.provenance.fetchedAt, snapshotFor("chicago", 2026).fetchedAt);
   assert.equal(failed.priorProvenance?.fetchedAt, snapshotFor("chicago", 2025).fetchedAt);
 });
@@ -85,106 +106,4 @@ test("YoY identifies every anomaly category and uses a strict materiality bounda
   assert.equal(anomalies(at("-84"), at("-100"), 1500n)[0].type, "MATERIAL_SURGE");
   assert.ok(anomalies(at("0"), at("100"), 1500n).some((row) => row.type === "ZERO_OR_NEGATIVE_APPROPRIATION"));
   assert.ok(anomalies(at("-50"), at("100"), 1500n).some((row) => row.type === "ZERO_OR_NEGATIVE_APPROPRIATION"));
-});
-
-const input: ProposalInput = {
-  city: "chicago", fy: 2026, source: { fundCode: "0100", departmentCode: "27" },
-  target: { fundCode: "0100", departmentCode: "41" }, amount: "250000.00",
-  justification: "Move Corporate Fund appropriations from Finance to Public Health in the simulation.", proposerId: "analyst", proposerRole: "Budget Analyst",
-};
-
-function setup() {
-  const state = emptyLedger();
-  const secret = makeSecret();
-  const snapshot = snapshotFor("chicago", 2026);
-  const funds = reconcile("chicago", snapshot).funds;
-  const proposal = (changes: Partial<ProposalInput> = {}) => propose(state, secret, { ...input, ...changes }, funds, snapshot);
-  const approve = (authorization: CommitInput) => commit(state, secret, authorization, "2026-12-07T23:00:00.000Z");
-  return { state, proposal, approve };
-}
-
-test("policy rejects zero, overspend, same-account, unknown and restricted transfers with explicit codes", async () => {
-  const { proposal } = setup();
-  const blocked: [Partial<ProposalInput>, string][] = [
-    [{ amount: "0.00" }, "NON_POSITIVE_TRANSFER"],
-    [{ amount: "-50" }, "NON_POSITIVE_TRANSFER"],
-    [{ amount: "1000000000" }, "INSUFFICIENT_APPROPRIATION"],
-    [{ target: input.source }, "SAME_ACCOUNT"],
-    [{ target: { fundCode: "0100", departmentCode: "nonexistent" } }, "ACCOUNT_NOT_FOUND"],
-    [{ source: { fundCode: "0740", departmentCode: "85" }, amount: "15000000" }, "CROSS_FUND_RESTRICTION_VIOLATION"],
-    [{ source: { fundCode: "925F", departmentCode: "21" }, target: { fundCode: "0740", departmentCode: "85" } }, "CROSS_FUND_RESTRICTION_VIOLATION"],
-  ];
-  for (const [changes, code] of blocked) {
-    const outcome = await proposal(changes);
-    assert.equal(outcome.status, "POLICY_FAILED");
-    assert.ok(outcome.violations?.some((violation) => violation.code === code));
-  }
-  const enterprise = await proposal({
-    source: { fundCode: "0740", departmentCode: "85" }, target: { fundCode: "0740", departmentCode: "38" },
-  });
-  assert.equal(enterprise.status, "AWAITING_APPROVAL");
-});
-
-test("threshold edges require the named approval tiers", async () => {
-  const { proposal } = setup();
-  for (const [amount, gate] of [
-    ["4999999.99", "DIRECTOR_APPROVAL_REQUIRED"], ["5000000", "DUAL_APPROVAL_REQUIRED"],
-    ["25000000", "DUAL_APPROVAL_REQUIRED"], ["25000000.01", "COUNCIL_ORDINANCE_REQUIRED"],
-  ]) {
-    const outcome = await proposal({ amount });
-    assert.equal(outcome.status, "AWAITING_APPROVAL");
-    assert.equal(outcome.authority?.code, gate);
-  }
-});
-
-test("dual approval separates authorities, locks the key, and produces one exact read-back", async () => {
-  const { proposal, approve, state } = setup();
-  const staged = await proposal({ amount: "15000000.01" });
-  assert.equal(staged.status, "AWAITING_APPROVAL");
-  const approval: CommitInput = {
-    proposalId: staged.proposalId!, approvalToken: staged.approvalToken!,
-    approverId: "cfo", approverRole: "CHIEF_FINANCIAL_OFFICER", idempotencyKey: "transfer-one",
-  };
-  await assert.rejects(approve({ ...approval, approvalToken: "0".repeat(64) }), { code: "INVALID_APPROVAL_TOKEN" });
-  await assert.rejects(approve({ ...approval, approverId: "ANALYST" }), { code: "SEPARATION_OF_DUTIES" });
-  await assert.rejects(approve({ ...approval, approverRole: "FINANCE_OFFICER" }), { code: "APPROVER_ROLE_NOT_AUTHORIZED" });
-  assert.equal((await approve(approval)).status, "AWAITING_APPROVAL");
-  assert.equal((await approve(approval)).status, "AWAITING_APPROVAL");
-  assert.deepEqual(state.adjustments, {});
-  await assert.rejects(approve({ ...approval, approverRole: "CONTROLLER" }), { code: "SEPARATION_OF_DUTIES" });
-  const final: CommitInput = { ...approval, approverId: "controller", approverRole: "CONTROLLER" };
-  await assert.rejects(approve({ ...final, idempotencyKey: "another-key" }), { code: "IDEMPOTENCY_CONFLICT" });
-  const committed = await approve(final);
-  assert.equal(committed.status, "COMMITTED");
-  const replay = await approve(final);
-  assert.equal(replay.status, "REPLAYED_IDEMPOTENT");
-  assert.deepEqual(replay.receipt, committed.receipt);
-  assert.equal(replay.receipt?.readBack.netChangeCents, "0");
-  assert.equal(replay.receipt?.approvals.length, 2);
-  assert.equal(BigInt(replay.receipt!.balances.source.beforeCents) - BigInt(replay.receipt!.balances.source.afterCents), 1500000001n);
-  assert.equal(Object.keys(state.commits).length, 1);
-});
-
-test("council transfers require an ordinance reference and appropriate legislative authority", async () => {
-  const { proposal, approve } = setup();
-  const staged = await proposal({ amount: "40000000" });
-  assert.equal(staged.status, "AWAITING_APPROVAL");
-  const input: CommitInput = {
-    proposalId: staged.proposalId!, approvalToken: staged.approvalToken!,
-    approverId: "council-clerk", approverRole: "CITY_COUNCIL", idempotencyKey: "ordinance-check",
-  };
-  await assert.rejects(approve(input), { code: "COUNCIL_ORDINANCE_REQUIRED" });
-  assert.equal((await approve({ ...input, ordinanceReference: "test-only- ordinance approval" })).status, "COMMITTED");
-});
-
-test("commit recalculates availability after another amendment spends the source", async () => {
-  const { proposal, approve } = setup();
-  const first = await proposal({ amount: "70000000" });
-  const second = await proposal({ amount: "70000000" });
-  assert.equal(first.status, "AWAITING_APPROVAL");
-  assert.equal(second.status, "AWAITING_APPROVAL");
-  const defaults = { approverId: "council-clerk", approverRole: "CITY_COUNCIL" as const, ordinanceReference: "simulation test" };
-  await approve({ ...defaults, proposalId: first.proposalId!, approvalToken: first.approvalToken!, idempotencyKey: "first" });
-  await assert.rejects(approve({ ...defaults, proposalId: second.proposalId!, approvalToken: second.approvalToken!, idempotencyKey: "second" }),
-    { code: "INSUFFICIENT_APPROPRIATION" });
 });

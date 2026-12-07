@@ -9,7 +9,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",
-    "snapshots:refresh": "node scripts/fetch-snapshots.mjs",
+    "snapshots:refresh": "node scripts/build.mjs && node dist/scripts/fetch-snapshots.js",
     "dev": "npm run build && cf dev",
     "test": "npm run build && npm run typecheck && node scripts/test.mjs"
   },

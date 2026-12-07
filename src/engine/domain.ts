@@ -44,8 +44,23 @@ export interface Fund {
   departments: Department[];
 }
 
-export function formatMoney(cents: Cents | bigint): string {
-  const amount = BigInt(cents);
+export function parseCents(value: string): bigint {
+  const parsed = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(value);
+  if (!parsed || /[1-9]/.test(parsed[3]?.slice(2) ?? "")) throw new Error(`Invalid exact-cent amount: ${value}`);
+  const [, sign, dollars, fraction = ""] = parsed;
+  return (BigInt(dollars) * 100n + BigInt(fraction.slice(0, 2).padEnd(2, "0"))) * (sign === "-" ? -1n : 1n);
+}
+
+export function formatFixed2(hundredths: string | bigint, prefix = ""): string {
+  const amount = BigInt(hundredths);
   const abs = amount < 0n ? -amount : amount;
-  return `${amount < 0n ? "-" : ""}$${(abs / 100n).toLocaleString("en-US")}.${String(abs % 100n).padStart(2, "0")}`;
+  return `${amount < 0n ? "-" : ""}${prefix}${(abs / 100n).toLocaleString("en-US")}.${String(abs % 100n).padStart(2, "0")}`;
+}
+
+export function formatMoney(cents: Cents | bigint): string {
+  return formatFixed2(cents, "$");
+}
+
+export function formatPercent(basisPoints: string | bigint): string {
+  return `${formatFixed2(basisPoints)}%`;
 }
